@@ -1,0 +1,83 @@
+pipeline:
+  id: pipeline_opentofu_ci_test_opentofu_build_526c
+  name: pipeline_opentofu_ci_test_opentofu_build_526c
+  stages:
+    - name: Build and Test
+      id: build_and_test
+      runtime: cloud
+      platform:
+        os: linux
+        arch: amd64
+      clone:
+        enabled: true
+      cache:
+        enabled: true
+      steps:
+        - name: Setup Go and Download Modules
+          id: setup_go
+          run:
+            shell: bash
+            script: |-
+              set -euo pipefail
+              GO_VERSION="$(tr -d '[:space:]' < .go-version)"
+              curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o /tmp/go.tar.gz
+              sudo rm -rf /usr/local/go
+              sudo tar -C /usr/local -xzf /tmp/go.tar.gz
+              export PATH="/usr/local/go/bin:${PATH}"
+              export GOTOOLCHAIN=local
+              export GOPATH=/harness/.cache/go
+              export GOMODCACHE=/harness/.cache/go/pkg/mod
+              export GOCACHE=/harness/.cache/go-build
+              command -v go
+              go version | grep -q "go${GO_VERSION} "
+              go mod download
+        - name: Build
+          id: build
+          run:
+            shell: bash
+            script: |-
+              set -euo pipefail
+              export PATH="/usr/local/go/bin:${PATH}"
+              export GOTOOLCHAIN=local
+              export GOPATH=/harness/.cache/go
+              export GOMODCACHE=/harness/.cache/go/pkg/mod
+              export GOCACHE=/harness/.cache/go-build
+              go version
+              mkdir -p dist
+              go build -o dist/ ./cmd/tofu
+        - name: Unit Tests
+          id: unit_tests
+          run:
+            shell: bash
+            env:
+              CI: "true"
+            script: |-
+              export PATH="/usr/local/go/bin:${PATH}"
+              export GOTOOLCHAIN=local
+              export GOPATH=/harness/.cache/go
+              export GOMODCACHE=/harness/.cache/go/pkg/mod
+              export GOCACHE=/harness/.cache/go-build
+              go version
+              mkdir -p .harness/reports .harness/coverage
+              go install github.com/jstemmer/go-junit-report/v2@v2.1.0
+              set +e
+              go test -v -coverprofile=.harness/coverage/coverage.out ./... 2>&1 | tee .harness/reports/go-test.log
+              test_status=${PIPESTATUS[0]}
+              "$(go env GOPATH)/bin/go-junit-report" -set-exit-code < .harness/reports/go-test.log > .harness/reports/junit.xml
+              report_status=$?
+              set -e
+              if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
+              exit "$report_status"
+            report:
+              type: junit
+              paths:
+                - .harness/reports/junit.xml
+        - name: Upload Coverage
+          id: upload_coverage
+          run:
+            shell: bash
+            script: |-
+              test -s ".harness/coverage/coverage.out"
+              hcli cov upload --file=".harness/coverage/coverage.out"
+  tags:
+    onboarding: "true"
